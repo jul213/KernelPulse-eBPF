@@ -22,6 +22,7 @@ bpf_source = """
 
 struct data_t {
     u32 pid;
+    u32 ppid;
     u32 uid;
     char comm[TASK_COMM_LEN];
     char filename[256];
@@ -41,8 +42,19 @@ RAW_TRACEPOINT_PROBE(sys_enter) {
     /* En arquitectura x86_64 ABI de syscalls, el 1er argumento (filename) reside en di */
     bpf_probe_read_kernel(&filename_ptr, sizeof(filename_ptr), &regs->di);
 
+    /* Obtener PPID del proceso padre real via task_struct */
+    struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+    struct task_struct *parent = NULL;
+    u32 ppid = 0;
+
+    bpf_probe_read_kernel(&parent, sizeof(parent), &task->real_parent);
+    if (parent != NULL) {
+        bpf_probe_read_kernel(&ppid, sizeof(ppid), &parent->tgid);
+    }
+
     struct data_t data = {};
     data.pid = bpf_get_current_pid_tgid() >> 32;
+    data.ppid = ppid;
     data.uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
     bpf_get_current_comm(&data.comm, sizeof(data.comm));
 
@@ -73,6 +85,7 @@ def manejar_evento(cpu, data, size):
     binario = evento.filename.decode("utf-8", "ignore") or "<desconocido>"
     proceso = evento.comm.decode("utf-8", "ignore")
     pid = int(evento.pid)
+    ppid = int(evento.ppid)
     uid = int(evento.uid)
 
     severidad, motivo = clasificar_evento(uid, binario)
@@ -81,7 +94,7 @@ def manejar_evento(cpu, data, size):
 
     ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
     print(
-        f"[{severidad}] {ts} | PID: {pid} | UID: {uid} | "
+        f"[{severidad}] {ts} | PID: {pid} | PPID: {ppid} | UID: {uid} | "
         f"Proceso: {proceso} | Binario: {binario} | Motivo: {motivo}",
         flush=True,
     )
@@ -91,6 +104,7 @@ def manejar_evento(cpu, data, size):
             "timestamp_utc": ts,
             "severidad": severidad,
             "pid": pid,
+            "ppid": ppid,
             "uid": uid,
             "proceso": proceso,
             "binario": binario,
@@ -122,6 +136,9 @@ def main():
     solo_alertas = args.solo_alertas
 
     if args.log_file:
+        log_dir = os.path.dirname(args.log_file)
+        if log_dir:
+            os.makedirs(log_dir, exist_ok=True)
         log_handle = open(args.log_file, "a", encoding="utf-8")
 
     print("=== KERNELPULSE-eBPF ACTIVE MONITOR ===", flush=True)
