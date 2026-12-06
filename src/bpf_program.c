@@ -4,6 +4,7 @@
 
 struct data_t {
     u32 pid;
+    u32 ppid;
     u32 uid;
     char comm[TASK_COMM_LEN];
     char filename[256];
@@ -27,6 +28,17 @@ RAW_TRACEPOINT_PROBE(sys_enter) {
     data.pid = bpf_get_current_pid_tgid() >> 32;
     data.uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
     bpf_get_current_comm(&data.comm, sizeof(data.comm));
+
+    /* Leer PPID desde el proceso padre real (real_parent->tgid) */
+    struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+    struct task_struct *parent = NULL;
+    u32 ppid = 0;
+
+    bpf_probe_read_kernel(&parent, sizeof(parent), &task->real_parent);
+    if (parent != NULL) {
+        bpf_probe_read_kernel(&ppid, sizeof(ppid), &parent->tgid);
+    }
+    data.ppid = ppid;
 
     if (filename_ptr != NULL) {
         bpf_probe_read_user_str(&data.filename, sizeof(data.filename), filename_ptr);
